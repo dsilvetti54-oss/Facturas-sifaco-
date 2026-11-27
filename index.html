@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a6b52">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Northpharm · Control de facturas</title>
+<style>
+:root{--bg:#f4f6f5;--card:#fff;--tx:#16222c;--mut:#5d6b76;--bd:#d9e0dd;--ac:#0a6b52;--ok:#14803c;--bad:#b3261e;--warn:#a85a00}
+@media(prefers-color-scheme:dark){:root{--bg:#10171a;--card:#182126;--tx:#e6edf0;--mut:#93a3ab;--bd:#2a373d;--ac:#3cc3a0;--ok:#55cf80;--bad:#ff8077;--warn:#f2a95c}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--tx);padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:860px;margin:auto;padding:16px}
+h1{font:700 1.35rem/1.2 Georgia,serif;margin:4px 0 14px}
+h2{font-size:1rem;margin:0 0 8px}
+section{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:14px;margin-bottom:12px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:560px){.row{grid-template-columns:1fr}}
+.btn,button{display:block;width:100%;padding:12px;border-radius:24px;border:1.5px solid var(--ac);background:transparent;color:var(--ac);font:600 1rem system-ui,sans-serif;text-align:center;cursor:pointer}
+.main{background:var(--ac);color:#fff}
+@media(prefers-color-scheme:dark){.main{color:#08201a}}
+button:disabled{opacity:.5;cursor:wait}
+button:focus-visible,.btn:focus-within,input:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+input[type=password]{width:100%;padding:11px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--tx);font:inherit;margin-bottom:8px}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+.mut{color:var(--mut);font-size:.9rem;margin:6px 0 0}
+.lnk{background:none;border:0;width:auto;padding:4px 0;font-size:.9rem;text-decoration:underline;text-align:left;border-radius:0}
+.err{color:var(--bad);font-weight:600}
+.badge{display:inline-block;padding:2px 10px;border-radius:12px;font-weight:700;font-size:.85rem;border:1.5px solid currentColor}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:10px 0 0}
+dt{color:var(--mut)}dd{margin:0;word-break:break-word}
+.it{border-left:6px solid currentColor;padding:6px 0 6px 12px;margin:10px 0}
+.it b{color:var(--tx)}.it p{margin:2px 0;color:var(--tx)}
+.it .n{color:var(--mut);font-size:.9rem}
+</style>
+</head>
+<body>
+<main>
+<h1>Northpharm · Control de facturas</h1>
+
+<section>
+<h2>Tu clave de Google AI Studio</h2>
+<input type="password" id="key" placeholder="Pegá tu clave acá" autocomplete="off">
+<button id="savek" type="button">Guardar clave</button>
+<p class="mut" id="kst"></p>
+</section>
+
+<section>
+<div class="row">
+<div>
+<h2>Factura del proveedor</h2>
+<label class="btn">Agregar fotos<input type="file" id="in_f" accept="image/*" multiple></label>
+<p class="mut"><span id="n_f">0 imágenes</span> <button class="lnk" id="c_f" type="button">Quitar todas</button></p>
+</div>
+<div>
+<h2>Ingreso en SIFACO</h2>
+<label class="btn">Agregar capturas<input type="file" id="in_s" accept="image/*" multiple></label>
+<p class="mut"><span id="n_s">0 imágenes</span> <button class="lnk" id="c_s" type="button">Quitar todas</button></p>
+</div>
+</div>
+<p class="mut">Máximo 10 imágenes entre las dos listas.</p>
+<button class="main" id="go" type="button">Comparar</button>
+<p class="err" id="err" role="alert"></p>
+</section>
+
+<div id="out"></div>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const MODEL="gemini-3.1-flash-lite";
+const K="northpharm_api_key";
+const files={f:[],s:[]};
+
+const PROMPT=`Sos un auditor cuidadoso de recepción de mercadería de una farmacia argentina.
+Voy a enviarte imágenes en este orden: primero todas las fotos de la FACTURA DEL PROVEEDOR; después todas las capturas del INGRESO EN SIFACO. El usuario eligió los archivos en dos grupos, y el programa conserva ese orden.
+
+Compará exclusivamente lo que se ve. Identificá proveedor y número de factura si son legibles.
+
+DATOS ADMINISTRATIVOS OBLIGATORIOS:
+- En las imágenes de SIFACO, buscá el campo/ concepto de operación. Devolvé su texto tal como aparece en "concepto_sifaco". El concepto correcto esperado es exactamente COMPRA. No confundas el texto "Orden de compra" impreso en la factura con el concepto seleccionado en SIFACO.
+- En las imágenes de la factura/vale, buscá el rótulo "Pedido:" y extraé el nombre que aparece a continuación, sin incluir códigos entre paréntesis ni otros datos. Devolvelo en "pedido". Ejemplo: si se lee "Pedido: VALES :) (DIG20712.PDT)", el pedido es "VALES". Si no se distingue con certeza, usá null.
+
+Relacioná productos aunque los nombres estén abreviados o escritos distinto SOLO si coinciden razonablemente droga/ingrediente, concentración, forma farmacéutica, presentación, unidades por envase y laboratorio/marca cuando figure. No unas productos parecidos si hay una diferencia relevante.
+
+Compará CANTIDADES DE ENVASES/UNIDADES ingresadas, no precios. Sumá bonificaciones/unidades sin cargo a las cantidades facturadas cuando estén claramente indicadas y explicalo en la nota. Si un producto aparece solo en factura, informá unidades_sifaco=0 y resultado FALTA EN SIFACO. Si aparece solo en SIFACO, informá unidades_factura=0 y resultado SOBRA EN SIFACO. Si no podés leer un dato con certeza, usá null y agregá una duda; nunca inventes ni estimes.
+
+Devolvé SOLO JSON válido con esta estructura:
+{
+ "nro_factura": string|null,
+ "proveedor_factura": string|null,
+ "proveedor_sifaco": string|null,
+ "concepto_sifaco": string|null,
+ "pedido": string|null,
+ "total_factura": number|null,
+ "total_sifaco": number|null,
+ "estado_general": "COINCIDE"|"HAY DIFERENCIAS"|"REVISAR",
+ "items": [
+  {"producto": string, "detalle_factura": string|null, "detalle_sifaco": string|null,
+   "unidades_factura": number|null, "unidades_sifaco": number|null,
+   "resultado": "OK"|"FALTA EN SIFACO"|"SOBRA EN SIFACO"|"CANTIDAD DISTINTA"|"REVISAR",
+   "nota": string}
+ ],
+ "dudas": [string]
+}
+No agregues productos que no puedas respaldar visualmente. Si una imagen está borrosa, explicalo. No confundas renglones de precios, descuentos o importes con cantidades.
+`;
+
+const getKey=()=>{try{return localStorage.getItem(K)||""}catch(e){return ""}};
+const esc=s=>String(s==null?"—":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num=n=>n==null?"—":n;
+
+function refreshKey(){$("kst").textContent=getKey()?"Clave guardada en este dispositivo.":"Todavía no guardaste una clave."}
+function counts(){["f","s"].forEach(t=>$("n_"+t).textContent=files[t].length+(files[t].length===1?" imagen":" imágenes"))}
+function setErr(m){$("err").textContent=m||""}
+
+$("savek").onclick=()=>{
+  const k=$("key").value.trim();
+  if(k.length<15)return setErr("La clave parece incompleta.");
+  try{localStorage.setItem(K,k)}catch(e){return setErr("Este navegador no permite guardar la clave. Probá con otro.")}
+  $("key").value="";setErr("");refreshKey();
+};
+["f","s"].forEach(t=>{
+  $("in_"+t).onchange=e=>{files[t]=files[t].concat([...e.target.files]);e.target.value="";counts()};
+  $("c_"+t).onclick=()=>{files[t]=[];counts()};
+});
+
+function shrink(file){
+  return new Promise((res,rej)=>{
+    const img=new Image(),u=URL.createObjectURL(file);
+    img.onload=()=>{
+      const r=Math.min(1,1800/Math.max(img.width,img.height)),c=document.createElement("canvas");
+      c.width=Math.round(img.width*r);c.height=Math.round(img.height*r);
+      c.getContext("2d").drawImage(img,0,0,c.width,c.height);
+      URL.revokeObjectURL(u);
+      res(c.toDataURL("image/jpeg",.85).split(",")[1]);
+    };
+    img.onerror=()=>rej(new Error("No se pudo leer una de las imágenes."));
+    img.src=u;
+  });
+}
+
+const cls=r=>r==="OK"||r==="COINCIDE"||r==="OK"?"ok":(r==="REVISAR"?"warn":"bad");
+
+function render(x){
+  const cOK=x.estado_concepto_sifaco==="OK",cRev=x.estado_concepto_sifaco==="REVISAR";
+  let h=`<section><span class="badge ${cls(x.estado_general)}">${esc(x.estado_general)}</span>
+  <dl><dt>Factura</dt><dd>${esc(x.nro_factura)}</dd>
+  <dt>Proveedor (factura)</dt><dd>${esc(x.proveedor_factura)}</dd>
+  <dt>Proveedor (SIFACO)</dt><dd>${esc(x.proveedor_sifaco)}</dd>
+  <dt>Concepto SIFACO</dt><dd>${esc(x.concepto_sifaco)} <span class="badge ${cOK?"ok":cRev?"warn":"bad"}">${cOK?"Correcto":cRev?"Revisar":"Debería ser COMPRA"}</span></dd>
+  <dt>Pedido</dt><dd>${esc(x.pedido)}</dd>
+  <dt>Total factura</dt><dd>${esc(x.total_factura)}</dd>
+  <dt>Total SIFACO</dt><dd>${esc(x.total_sifaco)}</dd></dl></section>`;
+  h+=`<section><h2>Productos</h2>`;
+  (x.items||[]).forEach(i=>{
+    h+=`<div class="it ${cls(i.resultado)}"><p><b>${esc(i.producto)}</b> <span class="badge">${esc(i.resultado)}</span></p>
+    <p>Factura: ${num(i.unidades_factura)} · SIFACO: ${num(i.unidades_sifaco)}</p>
+    <p class="n">${esc(i.nota)}</p></div>`;
+  });
+  if(!(x.items||[]).length)h+=`<p class="mut">No se detectaron productos.</p>`;
+  h+=`</section>`;
+  if((x.dudas||[]).length)h+=`<section><h2>Dudas</h2><ul>${x.dudas.map(d=>`<li>${esc(d)}</li>`).join("")}</ul></section>`;
+  $("out").innerHTML=h;
+  $("out").scrollIntoView({behavior:"smooth"});
+}
+
+$("go").onclick=async()=>{
+  setErr("");
+  const key=getKey();
+  if(!key)return setErr("Primero configurá tu clave de Google AI Studio.");
+  const all=[...files.f,...files.s];
+  if(!all.length||all.length>10)return setErr("Cargá entre 1 y 10 imágenes en total.");
+  const b=$("go");b.disabled=true;b.textContent="Comparando…";$("out").innerHTML="";
+  try{
+    const parts=[{text:PROMPT}];
+    for(const f of all)parts.push({inline_data:{mime_type:"image/jpeg",data:await shrink(f)}});
+    const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,{
+      method:"POST",
+      headers:{"Content-Type":"application/json","x-goog-api-key":key},
+      body:JSON.stringify({contents:[{role:"user",parts}],generationConfig:{temperature:.1,responseMimeType:"application/json"}})
+    });
+    const d=await r.json();
+    if(!r.ok)throw new Error((d.error&&d.error.message)||("Error "+r.status));
+    let t=d.candidates[0].content.parts[0].text.trim();
+    if(t.startsWith("```"))t=t.split("\n").slice(1).join("\n").replace(/```\s*$/,"").trim();
+    const x=JSON.parse(t);
+    const c=x.concepto_sifaco;
+    x.estado_concepto_sifaco=(typeof c==="string"&&c.trim())?(c.toUpperCase().trim().split(/\s+/).join(" ")==="COMPRA"?"OK":"DIFERENTE"):"REVISAR";
+    if(typeof x.pedido==="string")x.pedido=x.pedido.trim().replace(/^[\s:;.\-]+|[\s:;.\-]+$/g,"")||null;
+    render(x);
+  }catch(e){
+    setErr("No se pudo completar la comparación. "+e.message);
+  }
+  b.disabled=false;b.textContent="Comparar";
+};
+
+refreshKey();counts();
+</script>
+</body>
+</html>
