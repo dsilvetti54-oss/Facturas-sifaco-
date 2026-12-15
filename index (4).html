@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a6b52">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Northpharm · Control de facturas</title>
+<style>
+:root{--bg:#f4f6f5;--card:#fff;--tx:#16222c;--mut:#5d6b76;--bd:#d9e0dd;--ac:#0a6b52;--ok:#14803c;--bad:#b3261e;--warn:#a85a00}
+@media(prefers-color-scheme:dark){:root{--bg:#10171a;--card:#182126;--tx:#e6edf0;--mut:#93a3ab;--bd:#2a373d;--ac:#3cc3a0;--ok:#55cf80;--bad:#ff8077;--warn:#f2a95c}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--tx);padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:860px;margin:auto;padding:16px}
+h1{font:700 1.35rem/1.2 Georgia,serif;margin:4px 0 14px}
+h2{font-size:1rem;margin:0 0 8px}
+section{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:14px;margin-bottom:12px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:560px){.row{grid-template-columns:1fr}}
+.btn,button{display:block;width:100%;padding:12px;border-radius:24px;border:1.5px solid var(--ac);background:transparent;color:var(--ac);font:600 1rem system-ui,sans-serif;text-align:center;cursor:pointer}
+.main{background:var(--ac);color:#fff}
+@media(prefers-color-scheme:dark){.main{color:#08201a}}
+button:disabled{opacity:.5;cursor:wait}
+button:focus-visible,.btn:focus-within,input:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+input[type=password]{width:100%;padding:11px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--tx);font:inherit;margin-bottom:8px}
+label.btn{position:relative;overflow:hidden}input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.mut{color:var(--mut);font-size:.9rem;margin:6px 0 0}
+.lnk{background:none;border:0;width:auto;padding:4px 0;font-size:.9rem;text-decoration:underline;text-align:left;border-radius:0}
+.err{color:var(--bad);font-weight:600}
+.badge{display:inline-block;padding:2px 10px;border-radius:12px;font-weight:700;font-size:.85rem;border:1.5px solid currentColor}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:10px 0 0}
+dt{color:var(--mut)}dd{margin:0;word-break:break-word}
+.it{border-left:6px solid currentColor;padding:6px 0 6px 12px;margin:10px 0}
+.it b{color:var(--tx)}.it p{margin:2px 0;color:var(--tx)}
+.it .n{color:var(--mut);font-size:.9rem}
+</style>
+</head>
+<body>
+<main>
+<h1>Northpharm · Control de facturas</h1>
+
+<section>
+<h2>Tu clave de Google AI Studio</h2>
+<input type="password" id="key" placeholder="Pegá tu clave acá" autocomplete="off">
+<button id="savek" type="button">Guardar clave</button>
+<p class="mut" id="kst"></p>
+</section>
+
+<section>
+<h2>Base de productos SIFACO</h2>
+<p class="mut">Importá el Excel de SIFACO (.xlsx o .xls). La página utilizará las columnas <b>barras</b>, <b>descrip</b> y <b>codigo</b> (también acepta esas columnas en las primeras tres posiciones).</p>
+<label class="btn">Actualizar base de datos (Excel)<input type="file" id="catalogFile" accept=".xlsx,.xls,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
+<p id="catalogStatus" class="mut" role="status">Cargando base guardada…</p>
+<p class="mut">La nueva base reemplaza la anterior y queda guardada en este navegador. No modifica tu Excel original.</p>
+</section>
+
+<section>
+<div class="row">
+<div>
+<h2>Factura del proveedor</h2>
+<label class="btn">Agregar fotos<input type="file" id="in_f" accept="image/*" multiple></label>
+<p class="mut"><span id="n_f">0 imágenes</span> <button class="lnk" id="c_f" type="button">Quitar todas</button></p>
+</div>
+<div>
+<h2>Ingreso en SIFACO</h2>
+<label class="btn">Agregar capturas<input type="file" id="in_s" accept="image/*" multiple></label>
+<p class="mut"><span id="n_s">0 imágenes</span> <button class="lnk" id="c_s" type="button">Quitar todas</button></p>
+</div>
+</div>
+<p class="mut">Máximo 10 imágenes entre las dos listas.</p>
+<button class="main" id="go" type="button">Comparar</button>
+<p class="err" id="err" role="alert"></p>
+</section>
+
+<div id="out"></div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const MODEL="gemini-3.1-flash-lite";
+const K="northpharm_api_key";
+const files={f:[],s:[]};
+let catalog=[];
+let catalogStats={total:0,duplicates:0,scientific:0};
+const DB_NAME="northpharm_sifaco_db", DB_STORE="catalog", DB_KEY="active";
+
+const PROMPT=`Sos un auditor cuidadoso de recepción de mercadería de una farmacia argentina.
+Voy a enviarte imágenes en este orden: primero TODAS las fotos de una o VARIAS FACTURAS DE PROVEEDOR; después TODAS las capturas de UNA carga/ingreso en SIFACO. Puede haber varias facturas distintas dentro del grupo de fotos del proveedor. No supongas que todas las páginas pertenecen a la misma factura.
+
+FACTURAS DEL PROVEEDOR:
+1) Revisá TODAS las imágenes de factura. Identificá cada número de factura (incluyendo punto de venta y número, por ejemplo 0014-27344998) y agrupá las páginas que pertenezcan al mismo número.
+2) Extraé TODOS los renglones de productos de TODAS las facturas. En cada renglón devolvé nro_factura con el número de la factura a la que pertenece, barcode/EAN exactamente como se ve, descripción y cantidad de envases/unidades. No omitas una factura por ser distinta de las demás.
+3) Devolvé la lista sin duplicados de todos los números de factura encontrados en las imágenes, en facturas_proveedor.
+
+CARGA DE SIFACO:
+4) En cada renglón del listado de SIFACO, extraé el código único/código interno del producto y la cantidad ingresada. Devolvé el identificador como codigo_sifaco. No uses el código de barras como código interno.
+5) MUY IMPORTANTE: al pie del listado de productos de SIFACO suele aparecer una línea que comienza con “Det:” o “Detalle:”, donde figuran los números de las facturas que se incluyeron en esa carga. Buscá esa línea en TODAS las capturas de SIFACO y extraé TODOS los números de factura que aparezcan allí. Devolvé la lista sin duplicados en facturas_sifaco. No confundas esos números con pedido, remito, CAE u otros datos. Si la línea no aparece o no se lee, devolvé [] y explicalo en dudas.
+
+VINCULACIÓN:
+6) NO relaciones productos por similitud de descripción. El programa buscará el código de barras de cada renglón de factura en la base SIFACO y tomará el código único de esa fila. Después buscará ese código único en la carga de SIFACO.
+7) Conservá los códigos como texto, sin separadores ni notación científica. Si no podés leer todos los dígitos, devolvé null. No inventes ni completes dígitos.
+
+DATOS ADMINISTRATIVOS:
+- En SIFACO, buscá el concepto de operación y devolvé su texto en concepto_sifaco. El concepto correcto esperado es exactamente COMPRA.
+- En factura/vale, buscá “Pedido:” y extraé el nombre que aparece a continuación, sin códigos entre paréntesis.
+- Identificá proveedor en facturas y en SIFACO si son legibles.
+- Compará cantidades de envases/unidades, no precios. Sumá bonificaciones/unidades sin cargo a las cantidades facturadas cuando estén claramente indicadas y explicalo en la nota.
+- Si un dato no se lee con certeza, usá null y agregá una duda. Nunca inventes ni estimes.
+
+Devolvé SOLO JSON válido con esta estructura:
+{
+ "facturas_proveedor":[string],
+ "facturas_sifaco":[string],
+ "proveedor_factura":string|null,
+ "proveedor_sifaco":string|null,
+ "concepto_sifaco":string|null,
+ "pedido":string|null,
+ "total_factura":number|null,
+ "total_sifaco":number|null,
+ "factura_items":[{"nro_factura":string|null,"barcode":string|null,"producto":string,"detalle_factura":string|null,"unidades_factura":number|null,"nota":string}],
+ "sifaco_items":[{"codigo_sifaco":string|null,"producto":string,"detalle_sifaco":string|null,"unidades_sifaco":number|null}],
+ "dudas":[string]
+}
+No agregues productos que no puedas respaldar visualmente. No confundas renglones de precios, descuentos o importes con cantidades. Incluí productos de todas las facturas, no solo de la primera.`;
+
+const getKey=()=>{try{return localStorage.getItem(K)||""}catch(e){return ""}};
+const esc=s=>String(s==null?"—":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num=n=>n==null?"—":n;
+
+function refreshKey(){$("kst").textContent=getKey()?"Clave guardada en este dispositivo.":"Todavía no guardaste una clave."}
+function counts(){["f","s"].forEach(t=>$("n_"+t).textContent=files[t].length+(files[t].length===1?" imagen":" imágenes"))}
+function setErr(message){$("err").textContent=message||""}
+function setCatalogStatus(message){$("catalogStatus").textContent=message;}
+function openCatalogDB(){
+  return new Promise((resolve,reject)=>{
+    if(!window.indexedDB){reject(new Error("Este navegador no permite guardar la base localmente."));return;}
+    const req=indexedDB.open(DB_NAME,1);
+    req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains(DB_STORE))db.createObjectStore(DB_STORE,{keyPath:"id"});};
+    req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error||new Error("No se pudo abrir el almacenamiento local."));
+  });
+}
+async function saveCatalog(rows,stats){
+  const db=await openCatalogDB();
+  await new Promise((resolve,reject)=>{const tx=db.transaction(DB_STORE,"readwrite");tx.objectStore(DB_STORE).put({id:DB_KEY,rows,stats,updatedAt:new Date().toISOString()});tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error||new Error("No se pudo guardar la base."));});
+  db.close();
+}
+async function loadCatalog(){
+  const db=await openCatalogDB();
+  const record=await new Promise((resolve,reject)=>{const tx=db.transaction(DB_STORE,"readonly");const req=tx.objectStore(DB_STORE).get(DB_KEY);req.onsuccess=()=>resolve(req.result||null);req.onerror=()=>reject(req.error);});
+  db.close();
+  if(record&&Array.isArray(record.rows)&&record.rows.length){catalog=record.rows;catalogStats=record.stats||calculateCatalogStats(catalog);setCatalogStatus(`${catalog.length.toLocaleString("es-AR")} productos cargados. Última actualización: ${new Date(record.updatedAt).toLocaleString("es-AR")}.`);}
+  else setCatalogStatus("Todavía no hay una base cargada. Seleccioná el Excel de SIFACO.");
+}
+function normalizeHeader(v){return String(v??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim().toLowerCase().replace(/[^a-z0-9]/g,"");}
+function normalizeExcelCode(v){
+  if(v===null||v===undefined||v==="")return "";
+  if(typeof v==="number"&&Number.isFinite(v))return Number.isInteger(v)?String(v):String(v).replace(/\.0+$/ ,"");
+  let x=String(v).trim().replace(/\s+/g,"");
+  if(/^[0-9]+\.0+$/.test(x))x=x.replace(/\.0+$/ ,"");
+  if(/^[0-9]+(?:\.[0-9]+)?e[+-]?\d+$/i.test(x)){const n=Number(x);if(Number.isFinite(n)&&Number.isInteger(n))x=String(n);}
+  return x;
+}
+function calculateCatalogStats(rows){const seen=new Map();rows.forEach(r=>{const k=normalizeExcelCode(r.barras);if(k)seen.set(k,(seen.get(k)||0)+1);});return {total:rows.length,duplicates:[...seen.values()].filter(n=>n>1).length};}
+async function importCatalog(file){
+  setErr("");
+  if(!window.XLSX){setErr("No se pudo cargar el lector de Excel. Revisá tu conexión a internet y volvé a abrir la página.");return;}
+  try{
+    setCatalogStatus("Leyendo Excel…");
+    const data=await file.arrayBuffer();
+    const workbook=XLSX.read(data,{type:"array",raw:true,cellDates:false});
+    if(!workbook.SheetNames.length)throw new Error("El Excel no contiene hojas.");
+    let rows=[];
+    for(const sheetName of workbook.SheetNames){
+      const sheet=workbook.Sheets[sheetName];
+      const matrix=XLSX.utils.sheet_to_json(sheet,{header:1,defval:"",raw:true,blankrows:false});
+      if(!matrix.length)continue;
+      const headers=matrix[0].map(normalizeHeader);
+      let bi=headers.indexOf("barras"),di=headers.indexOf("descrip"),ci=headers.indexOf("codigo");
+      const hasHeaders=bi>=0&&di>=0&&ci>=0;
+      if(!hasHeaders){bi=0;di=1;ci=2;}
+      for(let i=hasHeaders?1:0;i<matrix.length;i++){
+        const r=matrix[i]||[];const barras=normalizeExcelCode(r[bi]);const codigo=normalizeExcelCode(r[ci]);
+        if(!barras||!codigo)continue;
+        rows.push({barras,descrip:String(r[di]??"").trim(),codigo});
+      }
+      if(rows.length)break;
+    }
+    if(!rows.length)throw new Error("No encontré productos. El Excel debe tener las columnas barras, descrip y codigo, en ese orden o con esos encabezados.");
+    const stats=calculateCatalogStats(rows);
+    await saveCatalog(rows,stats);
+    catalog=rows;catalogStats=stats;
+    setCatalogStatus(`${rows.length.toLocaleString("es-AR")} productos cargados correctamente. ${stats.duplicates} códigos de barras duplicados. Actualizada: ${new Date().toLocaleString("es-AR")}.`);
+  }catch(e){setCatalogStatus(catalog.length?`${catalog.length.toLocaleString("es-AR")} productos siguen disponibles de la última base guardada.`:"No hay una base cargada.");setErr("No se pudo importar el Excel. "+(e.message||e));}
+}
+$("catalogFile").addEventListener("change",async e=>{const f=e.target.files&&e.target.files[0];if(f)await importCatalog(f);e.target.value="";});
+function cls(value){
+  const v=String(value||"").toUpperCase();
+  if(v==="OK"||v==="COINCIDE")return "ok";
+  if(v.includes("REVISAR"))return "warn";
+  return "bad";
+}
+function addFiles(type, selected){
+  setErr("");
+  const incoming=Array.from(selected||[]).filter(f=>f && (f.type||"").startsWith("image/"));
+  const room=Math.max(0,10-files.f.length-files.s.length);
+  files[type].push(...incoming.slice(0,room));
+  if(incoming.length>room)setErr("El máximo es de 10 imágenes entre factura y SIFACO. Se agregaron las primeras que entraban.");
+  counts();
+}
+["f","s"].forEach(type=>{
+  $("in_"+type).addEventListener("change",e=>{
+    addFiles(type,e.target.files);
+    e.target.value="";
+  });
+  $("c_"+type).addEventListener("click",()=>{
+    files[type]=[];counts();setErr("");
+  });
+});
+$("savek").addEventListener("click",()=>{
+  const value=$("key").value.trim();
+  if(!value){setErr("Pegá primero tu clave de Google AI Studio.");return;}
+  try{localStorage.setItem(K,value);$("key").value="";refreshKey();setErr("");}
+  catch(e){setErr("No se pudo guardar la clave en este navegador.");}
+});
+async function shrink(file){
+  let bitmap;
+  if("createImageBitmap" in window){
+    bitmap=await createImageBitmap(file);
+  }else{
+    bitmap=await new Promise((resolve,reject)=>{
+      const img=new Image(),url=URL.createObjectURL(file);
+      img.onload=()=>{URL.revokeObjectURL(url);resolve(img)};
+      img.onerror=()=>{URL.revokeObjectURL(url);reject(new Error("No se pudo abrir una de las imágenes."))};
+      img.src=url;
+    });
+  }
+  const max=1800,scale=Math.min(1,max/Math.max(bitmap.width,bitmap.height));
+  const canvas=document.createElement("canvas");
+  canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+  canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+  const ctx=canvas.getContext("2d");
+  if(!ctx)throw new Error("El navegador no pudo procesar la imagen.");
+  ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+  if(typeof bitmap.close==="function")bitmap.close();
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",0.82));
+  if(!blob)throw new Error("No se pudo preparar una imagen para analizar.");
+  return await new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(String(reader.result).split(",")[1]);
+    reader.onerror=()=>reject(new Error("No se pudo leer una de las imágenes."));
+    reader.readAsDataURL(blob);
+  });
+}
+function cleanCode(v){
+  if(v==null)return "";
+  return String(v).trim().replace(/\s+/g,"").replace(/\.0$/,"");
+}
+function mergeWithCatalog(x){
+  const barcodeIndex=new Map();
+  catalog.forEach(row=>{
+    const key=cleanCode(row.barras);
+    if(/[eE][+-]?\d+/.test(key))return;
+    if(!barcodeIndex.has(key))barcodeIndex.set(key,[]);
+    barcodeIndex.get(key).push(row);
+  });
+  const sifacoIndex=new Map();
+  (x.sifaco_items||[]).forEach(row=>{
+    const key=cleanCode(row.codigo_sifaco);
+    if(!key)return;
+    if(!sifacoIndex.has(key))sifacoIndex.set(key,[]);
+    sifacoIndex.get(key).push(row);
+  });
+  const items=[],matchedInternalCodes=new Set();
+  (x.factura_items||[]).forEach(f=>{
+    const barcode=cleanCode(f.barcode);
+    if(!barcode){
+      items.push({nro_factura:f.nro_factura||null,producto:f.producto||"Producto sin identificar",detalle_factura:f.detalle_factura,detalle_sifaco:null,unidades_factura:f.unidades_factura,unidades_sifaco:null,resultado:"REVISAR",nota:"No se pudo leer con certeza el código de barras de la factura."});
+      return;
+    }
+    const matches=barcodeIndex.get(barcode)||[];
+    if(!matches.length){
+      items.push({nro_factura:f.nro_factura||null,producto:f.producto||"Producto sin identificar",detalle_factura:f.detalle_factura,detalle_sifaco:null,unidades_factura:f.unidades_factura,unidades_sifaco:0,resultado:"REVISAR",nota:`El código de barras ${barcode} no figura en la base CSV de SIFACO.`});
+      return;
+    }
+    if(matches.length!==1){
+      items.push({nro_factura:f.nro_factura||null,producto:f.producto||matches[0].descrip,detalle_factura:f.detalle_factura,detalle_sifaco:matches.map(r=>`${r.descrip} (código ${r.codigo})`).join(" / "),unidades_factura:f.unidades_factura,unidades_sifaco:null,resultado:"REVISAR",nota:`El código de barras ${barcode} aparece ${matches.length} veces en la base; no se eligió una equivalencia automáticamente.`});
+      return;
+    }
+    const ref=matches[0],internal=cleanCode(ref.codigo),loaded=sifacoIndex.get(internal)||[];
+    matchedInternalCodes.add(internal);
+    const quantities=loaded.map(r=>r.unidades_sifaco);
+    const validQuantities=loaded.length>0&&quantities.every(q=>q!==null&&q!==undefined&&q!==""&&Number.isFinite(Number(q)));
+    const loadedQty=validQuantities?quantities.reduce((sum,q)=>sum+Number(q),0):null;
+    const invoiceQty=f.unidades_factura;
+    let result="REVISAR",sifacoQty=loaded.length?(validQuantities?loadedQty:null):0;
+    if(!loaded.length)result="FALTA EN SIFACO";
+    else if(invoiceQty!=null&&validQuantities)result=Number(invoiceQty)===loadedQty?"OK":"CANTIDAD DISTINTA";
+    items.push({
+      nro_factura:f.nro_factura||null,
+      producto:f.producto||ref.descrip,
+      detalle_factura:f.detalle_factura,
+      detalle_sifaco:loaded.map(r=>r.detalle_sifaco||r.producto||ref.descrip).join(" / ")||ref.descrip,
+      unidades_factura:invoiceQty,
+      unidades_sifaco:sifacoQty,
+      resultado:result,
+      nota:`Código de barras ${barcode} → código único SIFACO ${internal}. ${loaded.length?"Código localizado en la carga.":"No se encontró ese código único en las capturas de SIFACO."} ${f.nota||""}`.trim()
+    });
+  });
+  sifacoIndex.forEach((rows,code)=>{
+    if(!matchedInternalCodes.has(code)){
+      rows.forEach(r=>items.push({producto:r.producto||r.detalle_sifaco||"Producto SIFACO",detalle_factura:null,detalle_sifaco:r.detalle_sifaco,unidades_factura:0,unidades_sifaco:r.unidades_sifaco,resultado:"SOBRA EN SIFACO",nota:`Código único ${code} de SIFACO sin correspondencia con los códigos de barras detectados en la factura.`}));
+    }
+  });
+  x.items=items;
+  x.estado_general=items.some(i=>i.resultado==="REVISAR")?"REVISAR":items.some(i=>i.resultado!=="OK")?"HAY DIFERENCIAS":"COINCIDE";
+  x.dudas=Array.isArray(x.dudas)?x.dudas:[];
+  return x;
+}
+
+function normalizeInvoiceNumber(v){
+  const digits=String(v??"").replace(/\D/g,"");
+  return digits.replace(/^0+(?=\d)/,"");
+}
+function uniqueInvoiceList(values){
+  const out=[],seen=new Set();
+  (Array.isArray(values)?values:[]).forEach(v=>{
+    const raw=String(v??"").trim();if(!raw)return;
+    const key=normalizeInvoiceNumber(raw);if(!key||seen.has(key))return;
+    seen.add(key);out.push(raw);
+  });
+  return out;
+}
+function compareInvoiceSets(proveedor,sifaco){
+  const a=uniqueInvoiceList(proveedor),b=uniqueInvoiceList(sifaco);
+  const ak=new Set(a.map(normalizeInvoiceNumber)),bk=new Set(b.map(normalizeInvoiceNumber));
+  return {proveedor:a,sifaco:b,missing:a.filter(v=>!bk.has(normalizeInvoiceNumber(v))),extra:b.filter(v=>!ak.has(normalizeInvoiceNumber(v))),ok:a.length>0&&b.length>0&&a.length===b.length&&a.every(v=>bk.has(normalizeInvoiceNumber(v)))};
+}
+function render(x){
+  const c=typeof x.concepto_sifaco==="string"?x.concepto_sifaco.trim().toUpperCase():"";
+  const inv=compareInvoiceSets(x.facturas_proveedor,x.facturas_sifaco);
+  const invoiceBadge=inv.ok?"ok":"warn";
+  let h=`<section><h2>Verificación de facturas incluidas en la carga</h2>
+  <p><span class="badge ${invoiceBadge}">${inv.ok?"FACTURAS COINCIDENTES":"REVISAR FACTURAS"}</span></p>
+  <dl><dt>Facturas en imágenes</dt><dd>${inv.proveedor.length?inv.proveedor.map(esc).join(" · "):"No se pudieron identificar"}</dd>
+  <dt>Facturas declaradas en SIFACO (Det:)</dt><dd>${inv.sifaco.length?inv.sifaco.map(esc).join(" · "):"No se pudo leer la línea Det:"}</dd>
+  <dt>Faltan en SIFACO</dt><dd>${inv.missing.length?inv.missing.map(esc).join(" · "):"Ninguna"}</dd>
+  <dt>No corresponden</dt><dd>${inv.extra.length?inv.extra.map(esc).join(" · "):"Ninguna"}</dd>
+  <dt>Proveedor (facturas)</dt><dd>${esc(x.proveedor_factura)}</dd>
+  <dt>Proveedor (SIFACO)</dt><dd>${esc(x.proveedor_sifaco)}</dd>
+  <dt>Concepto SIFACO</dt><dd>${esc(x.concepto_sifaco)} <span class="badge ${c==="COMPRA"?"ok":"warn"}">${c==="COMPRA"?"Correcto":"Revisar: debería ser COMPRA"}</span></dd>
+  <dt>Pedido</dt><dd>${esc(x.pedido)}</dd>
+  <dt>Total unidades factura</dt><dd>${esc(x.total_factura)}</dd>
+  <dt>Total unidades SIFACO</dt><dd>${esc(x.total_sifaco)}</dd></dl></section>`;
+  h+=`<section><h2>Productos comparados (${(x.items||[]).length})</h2>`;
+  (x.items||[]).forEach(i=>{
+    h+=`<div class="it ${cls(i.resultado)}"><p><b>${esc(i.producto)}</b> <span class="badge">${esc(i.resultado)}</span></p>
+    <p class="n">Factura ${esc(i.nro_factura||"sin número identificado")}</p>
+    <p>Factura: ${num(i.unidades_factura)} · SIFACO: ${num(i.unidades_sifaco)}</p>
+    <p class="n">Factura: ${esc(i.detalle_factura)} · SIFACO: ${esc(i.detalle_sifaco)}</p>
+    <p class="n">${esc(i.nota)}</p></div>`;
+  });
+  if(!(x.items||[]).length)h+=`<p class="mut">No se detectaron productos.</p>`;
+  h+=`</section>`;
+  if((x.dudas||[]).length)h+=`<section><h2>Dudas</h2><ul>${x.dudas.map(d=>`<li>${esc(d)}</li>`).join("")}</ul></section>`;
+  $("out").innerHTML=h;
+  $("out").scrollIntoView({behavior:"smooth"});
+}
+
+$("go").onclick=async()=>{
+  setErr("");
+  const key=getKey();
+  if(!key)return setErr("Primero configurá tu clave de Google AI Studio.");
+  if(!catalog.length)return setErr("Primero importá el Excel de la base de productos SIFACO.");
+  const all=[...files.f,...files.s];
+  if(!all.length||all.length>10)return setErr("Cargá entre 1 y 10 imágenes en total.");
+  const b=$("go");b.disabled=true;b.textContent="Comparando…";$("out").innerHTML="";
+  try{
+    const parts=[{text:PROMPT}];
+    for(const f of all)parts.push({inline_data:{mime_type:"image/jpeg",data:await shrink(f)}});
+    const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,{
+      method:"POST",
+      headers:{"Content-Type":"application/json","x-goog-api-key":key},
+      body:JSON.stringify({contents:[{role:"user",parts}],generationConfig:{temperature:.1,responseMimeType:"application/json"}})
+    });
+    const d=await r.json();
+    if(!r.ok)throw new Error((d.error&&d.error.message)||("Error "+r.status));
+    let t=d.candidates[0].content.parts[0].text.trim();
+    if(t.startsWith("```"))t=t.split("\n").slice(1).join("\n").replace(/```\s*$/,"").trim();
+    const x=JSON.parse(t);
+    if(!Array.isArray(x.factura_items)||!Array.isArray(x.sifaco_items))throw new Error("La IA no devolvió los códigos y cantidades necesarios para comparar. Volvé a intentarlo.");
+    x.facturas_proveedor=uniqueInvoiceList(x.facturas_proveedor);
+    x.facturas_sifaco=uniqueInvoiceList(x.facturas_sifaco);
+    if(!x.facturas_proveedor.length){
+      x.facturas_proveedor=uniqueInvoiceList(x.factura_items.map(i=>i.nro_factura));
+    }
+    mergeWithCatalog(x);
+    if(typeof x.pedido==="string")x.pedido=x.pedido.trim().replace(/^[\s:;.\-]+|[\s:;.\-]+$/g,"")||null;
+    render(x);
+  }catch(e){
+    setErr("No se pudo completar la comparación. "+e.message);
+  }
+  b.disabled=false;b.textContent="Comparar";
+};
+
+refreshKey();counts();
+loadCatalog().catch(e=>setCatalogStatus("No se pudo recuperar la base guardada: "+e.message));
+</script>
+</body>
+</html>
